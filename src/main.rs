@@ -102,6 +102,7 @@ fn find_matches<I: IntoIterator<Item = String>>(entries: I, pattern: &str) -> Re
         })
         .collect::<Vec<_>>();
 
+    // First check for total matches (pattern is entire name)
     let total_matches = matches.iter().filter(|(fname, range)| range.start == 0 && range.end == fname.len()).map(|(fname, _)| *fname).collect::<Vec<_>>();
 
     if total_matches.len() > 1 {
@@ -111,6 +112,7 @@ fn find_matches<I: IntoIterator<Item = String>>(entries: I, pattern: &str) -> Re
         return Ok(target.to_string());
     }
 
+    // Next, check for matches (Pattern is contained continuously)
     let lowest_index = matches.iter().map(|(_, index)| index.start).min();
     let lowest_matches = if let Some(lowest_index) = lowest_index {
         matches
@@ -121,18 +123,43 @@ fn find_matches<I: IntoIterator<Item = String>>(entries: I, pattern: &str) -> Re
     } else {
         Vec::new()
     };
-    let escape = regex::escape(&pattern);
-    let pat = regex::RegexBuilder::new(&escape)
-        .case_insensitive(true)
-        .build()?;
 
     if lowest_matches.len() > 1 {
         bail!("Many options:\n{}", lowest_matches.join("\n"));
     } else if let Some(target) = lowest_matches.into_iter().next() {
         debug!("Match: {}", target);
         return Ok(target.to_string());
+    }
+
+    // Finally, check for incremental matches
+
+    let mut inc_index = all_entries.iter().map(|entry| (entry.as_str(), 0)).collect::<Vec<_>>();
+    for pattern_char in pattern.chars() {
+        let escape = regex::escape(pattern_char.to_string().as_str());
+        let pat = regex::RegexBuilder::new(&escape)
+            .case_insensitive(true)
+            .build()?;
+        inc_index = inc_index.into_iter().filter_map(|(path, idx)|
+            pat.find_at(path, idx).map(|m| (path, m.range().end))
+        ).collect();
+        let min_idx = inc_index.iter().map(|(_, idx)| *idx).min();
+        if let Some(min_idx) = min_idx {
+            inc_index.retain(|(_, idx)| *idx == min_idx);
+        } else {
+            inc_index.clear();
+            break;
+        }
+    }
+
+    let inc_matches = inc_index.into_iter().map(|(path, _)| path).collect::<Vec<_>>();
+
+    if inc_matches.len() > 1 {
+        bail!("Many options:\n{}", inc_matches.join("\n"));
+    } else if let Some(target) = inc_matches.into_iter().next() {
+        debug!("Incremental Match: {}", target);
+        return Ok(target.to_string());
     } else {
-        bail!("No matches");
+        bail!("No options")
     }
 }
 
