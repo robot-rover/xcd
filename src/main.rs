@@ -5,12 +5,13 @@ extern crate dirs;
 //
 
 use anyhow::{bail, Result};
+use dialoguer::Select;
 use log::debug;
+use std::fmt;
 use std::{
     env,
     fs::{self, DirEntry},
-    io,
-    path,
+    io, path,
 };
 
 fn is_directory(entry: &DirEntry) -> bool {
@@ -88,7 +89,34 @@ fn parse_patterns<I: IntoIterator<Item = char>>(pat_chars: I) -> Vec<String> {
     patterns
 }
 
-fn find_matches<I: IntoIterator<Item = String>>(entries: I, pattern: &str) -> Result<String> {
+fn clarify<'d, 'p, 'o, D: fmt::Display>(
+    current_path: &'d D,
+    pattern: &'p str,
+    options: Vec<&'o str>,
+) -> Result<&'o str> {
+    let selection = Select::new()
+        .with_prompt(format!(
+            "Options for {}  Pattern: / {} /",
+            current_path, pattern
+        ))
+        .items(&options)
+        .interact()?;
+    Ok(options[selection])
+}
+
+fn clarify_quick<'d, 'p, D: fmt::Display>(
+    current_path: &'d D,
+    options: Vec<&'p str>,
+) -> Result<&'p str> {
+    eprintln!("Options for {}", current_path);
+    unimplemented!();
+}
+
+fn find_matches<I: IntoIterator<Item = String>, D: fmt::Display>(
+    entries: I,
+    pattern: &str,
+    current_path: &D,
+) -> Result<String> {
     let escape = regex::escape(&pattern);
     let pat = regex::RegexBuilder::new(&escape)
         .case_insensitive(true)
@@ -96,17 +124,24 @@ fn find_matches<I: IntoIterator<Item = String>>(entries: I, pattern: &str) -> Re
     debug!("Prompt: {:?}, Pattern: {:?}", &pattern, &pat);
 
     let all_entries = entries.into_iter().collect::<Vec<_>>();
-    let matches = all_entries.iter().filter_map(|fname| {
+    let matches = all_entries
+        .iter()
+        .filter_map(|fname| {
             let index_option = pat.find(&fname).map(|m| m.range());
             index_option.map(|idx| (fname.as_str(), idx))
         })
         .collect::<Vec<_>>();
 
     // First check for total matches (pattern is entire name)
-    let total_matches = matches.iter().filter(|(fname, range)| range.start == 0 && range.end == fname.len()).map(|(fname, _)| *fname).collect::<Vec<_>>();
+    let total_matches = matches
+        .iter()
+        .filter(|(fname, range)| range.start == 0 && range.end == fname.len())
+        .map(|(fname, _)| *fname)
+        .collect::<Vec<_>>();
 
     if total_matches.len() > 1 {
-        bail!("Many total matches:\n{}", total_matches.join("\n"));
+        let target = clarify(current_path, &pattern, total_matches)?;
+        return Ok(target.to_string());
     } else if let Some(target) = total_matches.into_iter().next() {
         debug!("Total Match: {}", target);
         return Ok(target.to_string());
@@ -125,7 +160,8 @@ fn find_matches<I: IntoIterator<Item = String>>(entries: I, pattern: &str) -> Re
     };
 
     if lowest_matches.len() > 1 {
-        bail!("Many options:\n{}", lowest_matches.join("\n"));
+        let target = clarify(current_path, &pattern, lowest_matches)?;
+        return Ok(target.to_string());
     } else if let Some(target) = lowest_matches.into_iter().next() {
         debug!("Match: {}", target);
         return Ok(target.to_string());
@@ -133,15 +169,19 @@ fn find_matches<I: IntoIterator<Item = String>>(entries: I, pattern: &str) -> Re
 
     // Finally, check for incremental matches
 
-    let mut inc_index = all_entries.iter().map(|entry| (entry.as_str(), 0)).collect::<Vec<_>>();
+    let mut inc_index = all_entries
+        .iter()
+        .map(|entry| (entry.as_str(), 0))
+        .collect::<Vec<_>>();
     for pattern_char in pattern.chars() {
         let escape = regex::escape(pattern_char.to_string().as_str());
         let pat = regex::RegexBuilder::new(&escape)
             .case_insensitive(true)
             .build()?;
-        inc_index = inc_index.into_iter().filter_map(|(path, idx)|
-            pat.find_at(path, idx).map(|m| (path, m.range().end))
-        ).collect();
+        inc_index = inc_index
+            .into_iter()
+            .filter_map(|(path, idx)| pat.find_at(path, idx).map(|m| (path, m.range().end)))
+            .collect();
         let min_idx = inc_index.iter().map(|(_, idx)| *idx).min();
         if let Some(min_idx) = min_idx {
             inc_index.retain(|(_, idx)| *idx == min_idx);
@@ -151,10 +191,14 @@ fn find_matches<I: IntoIterator<Item = String>>(entries: I, pattern: &str) -> Re
         }
     }
 
-    let inc_matches = inc_index.into_iter().map(|(path, _)| path).collect::<Vec<_>>();
+    let inc_matches = inc_index
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect::<Vec<_>>();
 
     if inc_matches.len() > 1 {
-        bail!("Many options:\n{}", inc_matches.join("\n"));
+        let target = clarify(current_path, &pattern, inc_matches)?;
+        return Ok(target.to_string());
     } else if let Some(target) = inc_matches.into_iter().next() {
         debug!("Incremental Match: {}", target);
         return Ok(target.to_string());
@@ -183,7 +227,7 @@ fn main() -> Result<()> {
                     }
                     cur_dir
                 }
-                PatternHeader::Root => path::PathBuf::new(),
+                PatternHeader::Root => path::PathBuf::from("/"),
                 PatternHeader::Cwd => env::current_dir()?,
                 PatternHeader::Home => dirs::home_dir().ok_or(io::Error::new(
                     io::ErrorKind::NotFound,
@@ -207,7 +251,11 @@ fn main() -> Result<()> {
                     .filter(|entry| is_directory(&entry))
                     .map(|entry| entry.file_name().to_string_lossy().into_owned());
 
-                current_dir.push(find_matches(matches, pattern.as_str())?);
+                current_dir.push(find_matches(
+                    matches,
+                    pattern.as_str(),
+                    &current_dir.display(),
+                )?);
             }
 
             println!("{}", current_dir.display());

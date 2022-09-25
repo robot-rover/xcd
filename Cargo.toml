@@ -8,6 +8,7 @@ edition = "2021"
 [dependencies]
 dirs = "4.0.0"
 regex = "1.6.0"
-anyhow = "1.0.28"
+anyhow = { version = "1.0.28", features = ["backtrace"] }
 log = "0.4.17"
 env_logger = "0.9.1"
+dialoguer = "0.10.2"
