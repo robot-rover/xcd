@@ -11,4 +11,5 @@ regex = "1.6.0"
 anyhow = { version = "1.0.28", features = ["backtrace"] }
 log = "0.4.17"
 env_logger = "0.9.1"
-dialoguer = "0.10.2"
+dialoguer = { version = "0.10.2", features = ["fuzzy-select"] }
+ctrlc = "3.2.3"

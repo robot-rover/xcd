@@ -5,9 +5,9 @@ extern crate dirs;
 //
 
 use anyhow::{bail, Result};
-use dialoguer::Select;
+use dialoguer::{FuzzySelect, console::Term};
 use log::debug;
-use std::fmt;
+use std::{fmt, process::exit};
 use std::{
     env,
     fs::{self, DirEntry},
@@ -94,22 +94,18 @@ fn clarify<'d, 'p, 'o, D: fmt::Display>(
     pattern: &'p str,
     options: Vec<&'o str>,
 ) -> Result<&'o str> {
-    let selection = Select::new()
+    let selection = FuzzySelect::new()
         .with_prompt(format!(
             "Options for {}  Pattern: / {} /",
             current_path, pattern
         ))
+        .default(0)
         .items(&options)
-        .interact()?;
-    Ok(options[selection])
-}
-
-fn clarify_quick<'d, 'p, D: fmt::Display>(
-    current_path: &'d D,
-    options: Vec<&'p str>,
-) -> Result<&'p str> {
-    eprintln!("Options for {}", current_path);
-    unimplemented!();
+        .interact_opt();
+    match selection {
+        Ok(Some(selection)) => Ok(options[selection]),
+        Ok(None) | Err(_) => exit(-1),
+    }
 }
 
 fn find_matches<I: IntoIterator<Item = String>, D: fmt::Display>(
@@ -209,6 +205,11 @@ fn find_matches<I: IntoIterator<Item = String>, D: fmt::Display>(
 
 fn main() -> Result<()> {
     env_logger::init();
+    ctrlc::set_handler(move || {
+        Term::stderr().show_cursor().unwrap();
+    })
+    .expect("Error setting Ctrl-C handler");
+
     if let Some(pattern_str) = env::args().nth(1) {
         // Some args means normal mode
         let mut pattern_chars = pattern_str.chars().peekable();
