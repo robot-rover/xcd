@@ -5,14 +5,15 @@ extern crate dirs;
 //
 
 use anyhow::{bail, Result};
-use dialoguer::{FuzzySelect, console::Term};
+use clap::Parser;
+use dialoguer::{console::Term, FuzzySelect};
 use log::debug;
-use std::{fmt, process::exit};
 use std::{
     env,
     fs::{self, DirEntry},
     io, path,
 };
+use std::{fmt, path::PathBuf, process::exit};
 
 fn is_directory(entry: &DirEntry) -> bool {
     if let Ok(t) = entry.file_type() {
@@ -93,7 +94,7 @@ fn clarify<'d, 'p, 'o, D: fmt::Display>(
     current_path: &'d D,
     pattern: &'p str,
     options: Vec<&'o str>,
-) -> Result<&'o str> {
+) -> Result<usize> {
     let selection = FuzzySelect::new()
         .with_prompt(format!(
             "Options for {}  Pattern: / {} /",
@@ -103,7 +104,7 @@ fn clarify<'d, 'p, 'o, D: fmt::Display>(
         .items(&options)
         .interact_opt();
     match selection {
-        Ok(Some(selection)) => Ok(options[selection]),
+        Ok(Some(selection)) => Ok(selection),
         Ok(None) | Err(_) => exit(-1),
     }
 }
@@ -203,6 +204,61 @@ fn find_matches<I: IntoIterator<Item = String>, D: fmt::Display>(
     }
 }
 
+fn generalized_directory_search(pattern: &str, start_dir: PathBuf) -> Result<PathBuf> {
+    let mut possibilities = Vec::<PathBuf>::new();
+    let pat_chars = pattern.chars().collect::<Vec<_>>();
+    let mut progress = vec![(&pat_chars[..], start_dir)];
+
+    while let Some((pat_fragment, cur_dir)) = progress.pop() {
+        let read_dir_result = cur_dir.read_dir();
+        if let Ok(read_dir) = read_dir_result {
+            for entry in read_dir.filter_map(|e| e.ok()) {
+                if is_directory(&entry) {
+                    let os_name = entry.file_name();
+                    let name = os_name.to_string_lossy();
+                    let mut start_idx = 0;
+                    for (pat_idx, pat_char) in pat_fragment.into_iter().enumerate() {
+                        if let Some(next_idx) = name[start_idx..].find(*pat_char) {
+                            let mut new_dir = cur_dir.clone();
+                            new_dir.push(entry.file_name());
+                            if pat_idx + 1 == pat_fragment.len() {
+                                possibilities.push(new_dir);
+                            } else {
+                                progress.push((&pat_fragment[pat_idx + 1..], new_dir));
+                            }
+                            start_idx += next_idx + 1;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let choice = {
+        let poss_cows = possibilities
+            .iter()
+            .map(|pb| pb.to_string_lossy())
+            .collect::<Vec<_>>();
+        let poss_str = poss_cows
+            .iter()
+            .map(|cow| cow.as_ref())
+            .collect::<Vec<&str>>();
+        clarify(&"GDS", pattern, poss_str)?
+    };
+    Ok(possibilities.swap_remove(choice))
+}
+
+#[derive(Parser, Debug)]
+#[clap(author, version, about, long_about = None)]
+struct Args {
+    #[clap(short, long, action)]
+    gds: bool,
+    #[clap(short, long, value_parser)]
+    pattern: String,
+}
+
 fn main() -> Result<()> {
     env_logger::init();
     ctrlc::set_handler(move || {
@@ -210,64 +266,61 @@ fn main() -> Result<()> {
     })
     .expect("Error setting Ctrl-C handler");
 
-    if let Some(pattern_str) = env::args().nth(1) {
-        // Some args means normal mode
-        let mut pattern_chars = pattern_str.chars().peekable();
-        if let Some(&first) = pattern_chars.peek() {
-            let (pattern_header, skip_first) = parse_header(first);
-            if skip_first {
-                pattern_chars.next();
-            }
+    let args = Args::parse();
 
-            let base_dir = match pattern_header {
-                PatternHeader::UpLevels(levels) => {
-                    // Move N steps up the directory tree
-                    let mut cur_dir = env::current_dir()?;
-                    for _ in 0..levels {
-                        cur_dir.pop();
-                    }
-                    cur_dir
-                }
-                PatternHeader::Root => path::PathBuf::from("/"),
-                PatternHeader::Cwd => env::current_dir()?,
-                PatternHeader::Home => dirs::home_dir().ok_or(io::Error::new(
-                    io::ErrorKind::NotFound,
-                    "Unable to locate a home directory",
-                ))?,
-            };
-
-            let patterns = parse_patterns(pattern_chars);
-
-            debug!("Patterns parsed: / {} /", patterns.join(" / "));
-
-            let mut current_dir = base_dir;
-
-            for pattern in patterns {
-                debug!("Current Dir: {}", current_dir.to_string_lossy());
-
-                let matches = current_dir
-                    .read_dir()?
-                    .collect::<Result<Vec<fs::DirEntry>, _>>()?
-                    .into_iter()
-                    .filter(|entry| is_directory(&entry))
-                    .map(|entry| entry.file_name().to_string_lossy().into_owned());
-
-                current_dir.push(find_matches(
-                    matches,
-                    pattern.as_str(),
-                    &current_dir.display(),
-                )?);
-            }
-
-            println!("{}", current_dir.display());
-
-            Ok(())
-        } else {
-            // Blank String means don't change directories
-            Ok(())
+    // Some args means normal mode
+    let mut pattern_chars = args.pattern.chars().peekable();
+    if let Some(&first) = pattern_chars.peek() {
+        let (pattern_header, skip_first) = parse_header(first);
+        if skip_first {
+            pattern_chars.next();
         }
+
+        let base_dir = match pattern_header {
+            PatternHeader::UpLevels(levels) => {
+                // Move N steps up the directory tree
+                let mut cur_dir = env::current_dir()?;
+                for _ in 0..levels {
+                    cur_dir.pop();
+                }
+                cur_dir
+            }
+            PatternHeader::Root => path::PathBuf::from("/"),
+            PatternHeader::Cwd => env::current_dir()?,
+            PatternHeader::Home => dirs::home_dir().ok_or(io::Error::new(
+                io::ErrorKind::NotFound,
+                "Unable to locate a home directory",
+            ))?,
+        };
+
+        let patterns = parse_patterns(pattern_chars);
+
+        debug!("Patterns parsed: / {} /", patterns.join(" / "));
+
+        let mut current_dir = base_dir;
+
+        for pattern in patterns {
+            debug!("Current Dir: {}", current_dir.to_string_lossy());
+
+            let matches = current_dir
+                .read_dir()?
+                .collect::<Result<Vec<fs::DirEntry>, _>>()?
+                .into_iter()
+                .filter(|entry| is_directory(&entry))
+                .map(|entry| entry.file_name().to_string_lossy().into_owned());
+
+            current_dir.push(find_matches(
+                matches,
+                pattern.as_str(),
+                &current_dir.display(),
+            )?);
+        }
+
+        println!("{}", current_dir.display());
+
+        Ok(())
     } else {
-        // No args means interactive mode
-        unimplemented!("Interactive mode is unimplemented");
+        // Blank String means don't change directories
+        Ok(())
     }
 }
